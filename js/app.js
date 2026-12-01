@@ -167,6 +167,33 @@
     return bestSubject(inWords, own, true) || bestSubject(inWords, subjectIndex, false) || cap;
   }
 
+  const capFirst = (s) => { const t = String(s).trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
+
+  // Ключ заміни: «3» або діапазон «2-4» (у замінах так і пишуть: ІІ-ІV) → [3] або [2, 3, 4]
+  function expandLessonKey(k) {
+    const m = /^\s*(\d+)\s*[-–—]\s*(\d+)\s*$/.exec(String(k));
+    if (!m) return [Number(k)];
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    const out = [];
+    for (let n = Math.min(a, b); n <= Math.max(a, b) && out.length < 12; n++) out.push(n);
+    return out;
+  }
+
+  // Чи стосується позначка цієї пари. for_teachers — необов'язковий список id або прізвищ («Савіна», «Портна»):
+  // тоді позначаються лише пари цих викладачів. Без списку — усі пари з діапазону.
+  function matchesTeacherHint(lesson, hint) {
+    if (!Array.isArray(hint) || !hint.length) return true;
+    const ids = lesson.teacher_ids || (lesson.teacher_id ? [lesson.teacher_id] : []);
+    return ids.some((id) => {
+      const name = ((DATA.teachers[id] || {}).name || '').toLowerCase();
+      return hint.some((h) => {
+        const s = String(h).trim().toLowerCase();
+        return s && (s === id.toLowerCase() || name.startsWith(s));
+      });
+    });
+  }
+
   function getLessons(key) {
     const sp = specialFor(key);
     const week = sp ? sp.week : weekNumberFor(key);
@@ -175,9 +202,18 @@
     const byNo = new Map(base.map((l) => [Number(l.lesson), l]));
 
     const subs = (DATA.substitutions || {})[key] || {};
-    for (const [no, sub] of Object.entries(subs)) {
-      const subIds = sub.teacher_ids || (sub.teacher_id ? [sub.teacher_id] : []);
-      byNo.set(Number(no), { lesson: Number(no), ...sub, subject: fixSubject(sub.subject, subIds), substituted: true });
+    for (const [rawNo, sub] of Object.entries(subs)) {
+      for (const no of expandLessonKey(rawNo)) {
+        // Позначка без заміни (напр. «Вичитка»): пара лишається як є (предмет, викладач, посилання), додається лише note
+        if (sub.note && !sub.subject && !sub.cancelled) {
+          const orig = byNo.get(no);
+          if (!orig || !matchesTeacherHint(orig, sub.for_teachers)) continue;
+          byNo.set(no, { ...orig, note: capFirst(sub.note) });
+          continue;
+        }
+        const subIds = sub.teacher_ids || (sub.teacher_id ? [sub.teacher_id] : []);
+        byNo.set(no, { lesson: no, ...sub, subject: fixSubject(sub.subject, subIds), substituted: true });
+      }
     }
 
     return [...byNo.values()]
@@ -405,7 +441,8 @@
 
     subject.textContent = target.subject;
     meta.textContent = `${target.lesson} пара · ${target.startStr}–${target.endStr}` +
-      (target.teacherName ? ` · ${target.teacherName}` : '');
+      (target.teacherName ? ` · ${target.teacherName}` : '') +
+      (target.note ? ` · ${target.note}` : '');
 
     if (current) {
       hero.classList.add('is-live');
@@ -502,7 +539,7 @@
 
     for (const l of lessons) {
       const card = el('div', 'card');
-      if (l.substituted) card.classList.add('is-sub');
+      if (l.substituted || l.note) card.classList.add('is-sub');
       if (l.cancelled) card.classList.add('is-cancelled');
       if (isToday && !l.cancelled && l.start != null && sec >= l.start && sec < l.end) {
         card.classList.add(al ? 'is-alert-' + al.level : 'is-now');
@@ -517,6 +554,7 @@
 
       const title = el('div', 'card__subject', l.cancelled ? (l.subject || 'Пару скасовано') : l.subject);
       if (l.cancelled) title.appendChild(el('span', 'badge', 'Скасовано'));
+      else if (l.note) title.appendChild(el('span', 'badge', l.note));
       else if (l.substituted) title.appendChild(el('span', 'badge', 'Заміна'));
       body.appendChild(title);
 
